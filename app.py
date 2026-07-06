@@ -3,70 +3,85 @@ import yfinance as yf
 import pandas as pd
 from datetime import datetime, timedelta
 
-# Configuração da página do Streamlit
-st.set_page_config(page_title="Monitor de Ativos B3", layout="wide")
+# Configuração da página e layout responsivo em formato de tabela cheia
+st.set_page_config(page_title="Monitor de Ativos B3", layout="wide", initial_sidebar_state="expanded")
+
 st.title("📊 Monitor de Valorização de Ativos - B3")
-st.write("Acompanhe o desempenho acumulado de suas ações e FIIs em tempo real.")
+st.markdown("Acompanhe o desempenho acumulado de ações, FIIs e ETFs em tempo real nos principais horizontes de investimento.")
 
-# --- GERENCIAMENTO DE ATIVOS ---
-# Inicializa a lista de ativos padrão na sessão do usuário
+# Inicialização da carteira base na sessão do utilizador
 if "ativos" not in st.session_state:
-    st.session_state.ativos = ["PETR4.SA", "VALE3.SA", "ITUB4.SA", "WEGE3.SA", "IVVB11.SA"]
+    st.session_state.ativos = ["PETR4", "VALE3", "ITUB4", "WEGE3", "HGLG11"]
 
-# Interface para adicionar/remover ativos
+# Painel de controlo lateral (Sidebar)
 st.sidebar.header("🛠️ Gerenciar Carteira")
 
-# Campo para adicionar novo ativo
-novo_ativo = st.sidebar.text_input("Adicionar ativo (Ex: BBDC4.SA):").upper().strip()
-if st.sidebar.button("Adicionar"):
-    if novo_ativo and novo_ativo not in st.session_state.ativos:
-        st.session_state.ativos.append(novo_ativo)
-        st.toast(f"{novo_ativo} adicionado com sucesso!")
-    elif novo_ativo in st.session_state.ativos:
-        st.sidebar.warning("Este ativo já está na lista.")
+# Campo para adição manual de novos ativos
+novo_ativo = st.sidebar.text_input("Adicionar ativo (Ex: BBDC4, IVVB11):").upper().strip()
+if st.sidebar.button("Adicionar Ativo", use_container_width=True):
+    if novo_ativo:
+        # Remove sufixo .SA caso o utilizador digite por hábito para evitar duplicidade interna
+        limpo = novo_ativo.replace(".SA", "")
+        if limpo not in st.session_state.ativos:
+            st.session_state.ativos.append(limpo)
+            st.toast(f"Ativo {limpo} adicionado!", icon="✅")
+            st.rerun()
+        else:
+            st.sidebar.warning("Este ativo já se encontra na lista.")
 
-# Campo para remover ativo
+st.sidebar.markdown("---")
+
+# Campo para remoção manual de ativos existentes
 if st.session_state.ativos:
-    ativo_para_remover = st.sidebar.selectbox("Remover ativo:", st.session_state.ativos)
-    if st.sidebar.button("Remover"):
-        st.session_state.ativos.remove(ativo_para_remover)
-        st.toast(f"{ativo_para_remover} removido!")
+    ativo_remover = st.sidebar.selectbox("Selecionar ativo para remover:", st.session_state.ativos)
+    if st.sidebar.button("Remover Ativo", use_container_width=True):
+        st.session_state.ativos.remove(ativo_remover)
+        st.toast(f"Ativo {ativo_remover} removido.", icon="🗑️")
         st.rerun()
 else:
-    st.sidebar.info("Nenhum ativo na lista.")
+    st.sidebar.info("Nenhum ativo monitorizado no momento.")
 
-# --- FUNÇÃO PARA CALCULAR VALORIZAÇÃO ---
-def calcular_valorizacao(tickers):
-    if not tickers:
+# Função central de processamento financeiro
+def calcular_valorizacao_b3(tickers_lista):
+    if not tickers_lista:
         return pd.DataFrame()
+        
+    # Higienização e mapeamento para formato internacional do Yahoo Finance (.SA)
+    tickers_formatados = [f"{t}.SA" if not t.endswith(".SA") else t for t in tickers_lista]
     
-    dados_finais = []
-    
-    # Define a data final (hoje) e a data inicial máxima necessária (5 anos atrás)
     hoje = datetime.today()
-    cinco_anos_atras = hoje - timedelta(days=5*365)
+    # Margem de segurança de dias para contornar feriados longos de 5 anos atrás
+    cinco_anos_atras = hoje - timedelta(days=5*365 + 10) 
     
-    # Baixa os dados em lote para ser mais rápido
-    dados = yf.download(tickers, start=cinco_anos_atras, end=hoje, group_by='ticker', progress=False)
+    # Download em lote (batch) otimizado para evitar requisições repetitivas ao servidor
+    dados_brutos = yf.download(tickers_formatados, start=cinco_anos_atras, end=hoje, group_by='ticker', progress=False)
     
-    # Caso seja apenas 1 ativo, o yfinance muda a estrutura do DataFrame, ajustamos aqui:
-    if len(tickers) == 1:
-        dados = {tickers[0]: dados}
-
-    for ticker in tickers:
+    linhas_relatorio = []
+    
+    for ticker_original, ticker_sa in zip(tickers_lista, tickers_formatados):
         try:
-            # Seleciona o histórico do ativo específico
-            df_ativo = dados[ticker] if len(tickers) > 1 else dados
-            df_ativo = df_ativo.dropna(subset=['Adj Close'])
+            # Isolamento do dataframe do ativo correspondente (trata retorno de lote único ou múltiplo)
+            if len(tickers_formatados) == 1:
+                df_ativo = dados_brutos
+            else:
+                if ticker_sa in dados_brutos.columns.levels[0]:
+                    df_ativo = dados_brutos[ticker_sa]
+                else:
+                    continue
             
+            # Garantia de tipo e limpeza de registos nulos no fechamento ajustado
+            if not isinstance(df_ativo, pd.DataFrame) or df_ativo.empty:
+                continue
+                
+            df_ativo = df_ativo.dropna(subset=['Adj Close'])
             if df_ativo.empty:
                 continue
                 
-            preco_atual = df_ativo['Adj Close'].iloc[-1]
+            preco_atual = float(df_ativo['Adj Close'].iloc[-1])
             
-            # Dicionário com os períodos e os dias aproximados para trás
+            # Definição dos marcos temporais retroativos
             periodos = {
-                "Preço Atual (R$)": None,
+                "Preço Atual": None,
                 "1 Mês": hoje - timedelta(days=30),
                 "6 Meses": hoje - timedelta(days=180),
                 "1 Ano": hoje - timedelta(days=365),
@@ -74,44 +89,39 @@ def calcular_valorizacao(tickers):
                 "5 Anos": hoje - timedelta(days=5*365)
             }
             
-            linha = {"Ativo": ticker.replace(".SA", "")}
+            status_ativo = {"Ativo": ticker_original.upper()}
             
-            for periodo, data_alvo in periodos.items():
-                if periodo == "Preço Atual (R$)":
-                    linha[periodo] = round(preco_atual, 2)
+            for nome_periodo, data_limite in periodos.items():
+                if nome_periodo == "Preço Atual":
+                    status_ativo[nome_periodo] = f"R$ {preco_atual:.2f}"
                     continue
                 
-                # Encontra o preço mais próximo da data passada cadastrada
-                precos_passados = df_ativo[:data_alvo]
-                if not precos_passados.empty:
-                    preco_passado = precos_passados['Adj Close'].iloc[-1]
-                    # Calcula a variação percentual
-                    variacao = ((preco_atual - preco_passado) / preco_passado) * 100
-                    linha[periodo] = f"{variacao:+.2f}%"
+                # Filtragem inteligente até a data histórica pretendida (pega o dia de pregão mais próximo)
+                historico_ate_data = df_ativo[:data_limite]
+                if not historico_ate_data.empty:
+                    preco_historico = float(historico_ate_data['Adj Close'].iloc[-1])
+                    rentabilidade = ((preco_atual - preco_historico) / preco_historico) * 100
+                    status_ativo[nome_periodo] = f"{rentabilidade:+.2f}%"
                 else:
-                    linha[periodo] = "N/D" # Dados insuficientes para o período
+                    status_ativo[nome_periodo] = "N/D"
                     
-            dados_finais.append(linha)
-        except Exception as e:
-            st.error(f"Erro ao processar o ativo {ticker}: {e}")
+            linhas_relatorio.append(status_ativo)
+        except:
+            continue # Silencia falhas individuais de ativos corrompidos sem quebrar a UI
             
-    return pd.DataFrame(dados_finais)
+    return pd.DataFrame(linhas_relatorio)
 
-# --- CORPO PRINCIPAL ---
+# Renderização do Painel Central
 if st.session_state.ativos:
-    with st.spinner("Atualizando cotações em tempo real..."):
-        df_resultado = calcular_valorizacao(st.session_state.ativos)
-    
-    if not df_resultado.empty:
-        # Configurando índice para visualização limpa
-        df_resultado.set_index("Ativo", inplace=True)
+    with st.spinner("Conectando à API da B3 e recalculando variações..."):
+        df_final = calcular_valorizacao_b3(st.session_state.ativos)
         
-        # Exibe a tabela interativa
-        st.subheader("📈 Tabela de Rendimentos")
-        st.dataframe(df_resultado, use_container_width=True)
-        
-        st.caption("Nota: Os valores utilizam o preço de fechamento ajustado (Adj Close), que já inclui o pagamento de dividendos e proventos. Lembre-se de adicionar '.SA' para ativos brasileiros (ex: VALE3.SA).")
+    if not df_final.empty:
+        df_final.set_index("Ativo", inplace=True)
+        st.subheader("📈 Tabela Comparativa de Performance")
+        st.dataframe(df_final, use_container_width=True)
+        st.caption("Nota: As variações percentuais são calculadas com base no Preço de Fechamento Ajustado (já inclui proventos corporativos distribuídos como dividendos e JCP no período).")
     else:
-        st.warning("Não foi possível carregar dados para os ativos informados.")
+        st.error("Nenhum dado pôde ser recuperado para os ativos listados. Verifique a grafia dos códigos.")
 else:
-    st.info("Adicione ativos na barra lateral para começar o monitoramento.")
+    st.info("Utilize o menu lateral para adicionar ativos e iniciar o monitoramento dinâmico.")
