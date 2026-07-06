@@ -46,40 +46,36 @@ def calcular_valorizacao_b3(tickers_lista):
     if not tickers_lista:
         return pd.DataFrame()
         
-    # Higienização e mapeamento para formato internacional do Yahoo Finance (.SA)
     tickers_formatados = [f"{t}.SA" if not t.endswith(".SA") else t for t in tickers_lista]
-    
     hoje = datetime.today()
-    # Margem de segurança de dias para contornar feriados longos de 5 anos atrás
     cinco_anos_atras = hoje - timedelta(days=5*365 + 10) 
     
-    # Download em lote (batch) otimizado para evitar requisições repetitivas ao servidor
+    # Download em lote
     dados_brutos = yf.download(tickers_formatados, start=cinco_anos_atras, end=hoje, group_by='ticker', progress=False)
     
     linhas_relatorio = []
     
     for ticker_original, ticker_sa in zip(tickers_lista, tickers_formatados):
         try:
-            # Isolamento do dataframe do ativo correspondente (trata retorno de lote único ou múltiplo)
+            # AJUSTE AQUI: Tratamento ultra-seguro para encontrar as colunas do ativo
             if len(tickers_formatados) == 1:
                 df_ativo = dados_brutos
             else:
-                if ticker_sa in dados_brutos.columns.levels[0]:
+                # Se colunas forem multi-index (formato padrão de lote)
+                if isinstance(dados_brutos.columns, pd.MultiIndex) and ticker_sa in dados_brutos.columns.levels[0]:
+                    df_ativo = dados_brutos[ticker_sa]
+                # Alternativa caso o pandas monte colunas normais combinadas (ex: ('PETR4.SA', 'Adj Close'))
+                elif ticker_sa in dados_brutos.columns:
                     df_ativo = dados_brutos[ticker_sa]
                 else:
                     continue
             
-            # Garantia de tipo e limpeza de registos nulos no fechamento ajustado
-            if not isinstance(df_ativo, pd.DataFrame) or df_ativo.empty:
-                continue
-                
-            df_ativo = df_ativo.dropna(subset=['Adj Close'])
             if df_ativo.empty:
                 continue
                 
+            df_ativo = df_ativo.dropna(subset=['Adj Close'])
             preco_atual = float(df_ativo['Adj Close'].iloc[-1])
             
-            # Definição dos marcos temporais retroativos
             periodos = {
                 "Preço Atual": None,
                 "1 Mês": hoje - timedelta(days=30),
@@ -96,7 +92,6 @@ def calcular_valorizacao_b3(tickers_lista):
                     status_ativo[nome_periodo] = f"R$ {preco_atual:.2f}"
                     continue
                 
-                # Filtragem inteligente até a data histórica pretendida (pega o dia de pregão mais próximo)
                 historico_ate_data = df_ativo[:data_limite]
                 if not historico_ate_data.empty:
                     preco_historico = float(historico_ate_data['Adj Close'].iloc[-1])
@@ -106,8 +101,10 @@ def calcular_valorizacao_b3(tickers_lista):
                     status_ativo[nome_periodo] = "N/D"
                     
             linhas_relatorio.append(status_ativo)
-        except:
-            continue # Silencia falhas individuais de ativos corrompidos sem quebrar a UI
+        except Exception as e:
+            # Se quiser entender o erro interno, descomente a linha abaixo temporariamente:
+            # st.sidebar.write(f"Erro em {ticker_original}: {e}")
+            continue
             
     return pd.DataFrame(linhas_relatorio)
 
